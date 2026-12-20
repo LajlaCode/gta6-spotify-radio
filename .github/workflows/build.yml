@@ -1,0 +1,31 @@
+name: Build
+
+# Every push (or "Run workflow" on the Actions tab) builds vi_radio.asi and attaches it to the run as an artifact.
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - name: Build
+        working-directory: asi
+        run: cargo build --release --locked
+      - name: Test
+        working-directory: asi
+        run: cargo test --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item asi/target/release/vi_radio.dll dist/vi_radio.asi
+          Copy-Item vi_radio.toml.example dist/vi_radio.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vi_radio
+          path: dist/

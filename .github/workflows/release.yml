@@ -1,0 +1,94 @@
+name: Release
+
+# Push a tag like v0.1.0 and this builds the DLL (with assets/icon.png embedded) and attaches to a GitHub
+# release of that tag: vi_radio.zip (vi_radio.asi), the DLL on its own as vi_radio.asi and as
+# vi_radio.dll (what installed copies of each kind update themselves from, see asi/src/update.rs; copies installed as
+# vi_radio.dll before 0.3 look for that name), vi_radio.pdb (its symbols, for crash reports: larp names the faulting
+# address as vi_radio.asi+0x...) and SHA256SUMS.txt.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches Cargo.toml
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME.TrimStart("v")
+          $cargo = (Select-String -Path asi/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $cargo) { Write-Error "tag $tag but asi/Cargo.toml says $cargo"; exit 1 }
+
+      # the compiler pinned in asi/rust-toolchain.toml: releases are built with the one they were tested with
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Check the toolchain matches asi/rust-toolchain.toml
+        shell: pwsh
+        run: |
+          $pinned = (Select-String -Path asi/rust-toolchain.toml -Pattern '^channel = "(.+)"').Matches[0].Groups[1].Value
+          if ($pinned -ne "1.100.1") { Write-Error "asi/rust-toolchain.toml pins $pinned; update the workflow too"; exit 1 }
+          rustc --version
+
+      - name: Build
+        working-directory: asi
+        run: cargo build --release --locked
+
+      - name: Test
+        working-directory: asi
+        run: cargo test --release --locked
+
+      # an update that does not load cannot roll itself back on players' PCs (asi/src/update.rs): never publish one
+      - name: Check the DLL loads
+        shell: pwsh
+        run: |
+          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern System.IntPtr LoadLibraryW(string path);'
+          $p = (Resolve-Path asi/target/release/vi_radio.dll).Path
+          if ([W.K]::LoadLibraryW($p) -eq [System.IntPtr]::Zero) {
+            Write-Error "vi_radio.dll does not load (error $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))"; exit 1
+          }
+          "vi_radio.dll loads"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item asi/target/release/vi_radio.dll dist/
+          Copy-Item asi/target/release/vi_radio.dll dist/vi_radio.asi
+          Copy-Item asi/target/release/vi_radio.pdb dist/
+          Compress-Archive -Path dist/vi_radio.asi -DestinationPath vi_radio.zip
+          $lines = foreach ($f in @("vi_radio.zip", "dist/vi_radio.asi", "dist/vi_radio.dll")) {
+            "$((Get-FileHash $f -Algorithm SHA256).Hash.ToLower())  $(Split-Path $f -Leaf)"
+          }
+          $lines | Out-File -Encoding ascii SHA256SUMS.txt
+
+      - name: Select release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $path = ".github/release-notes/$env:GITHUB_REF_NAME.md"
+          if (Test-Path -LiteralPath $path) { "path=$path" >> $env:GITHUB_OUTPUT }
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: GTA VI Spotify Radio ${{ github.ref_name }}
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
+          files: |
+            vi_radio.zip
+            dist/vi_radio.asi
+            dist/vi_radio.dll
+            dist/vi_radio.pdb
+            SHA256SUMS.txt
