@@ -196,6 +196,11 @@ fn run() {
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
     l.continuous = toml_bool(&toml, "continuous_playback").unwrap_or(false);
     if l.continuous { log("link: continuous_playback = true: once the station has played, Spotify plays on (unheard) while you are away from it"); }
+    let key = |k: &str, def: u32| match toml_value(&toml, k) {
+        None => def,
+        Some(v) => crate::pad::key_code(&v).unwrap_or_else(|| { log(&format!("link: {k} = {v} not understood; using the default")); def }),
+    };
+    crate::pad::set_keys(key("key_next", 0x23), key("key_prev", 0x24));
     if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
     let world = toml_bool(&toml, "world_radios").unwrap_or(false);
     WORLD_RADIOS.store(world, Ordering::Relaxed);

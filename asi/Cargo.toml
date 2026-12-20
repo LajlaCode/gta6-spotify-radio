@@ -26,6 +26,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Console",
   # the now-playing card (toast.rs): a layered window drawn with GDI
   "Win32_Graphics_Gdi",
+  # keyboard skip keys (pad.rs)
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }
 # WinRT media session API (the Spotify link, link.rs); 0.62 is the cached version
 # + WASAPI process loopback (beat.rs: Spotify's audio for the dance tempo); the implement macro needs windows-core

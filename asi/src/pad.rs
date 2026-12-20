@@ -31,6 +31,34 @@ pub enum Skip { Next, Previous }
 static STOP: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static PRESSES: Mutex<Vec<(Instant, Skip)>> = Mutex::new(Vec::new());
+/// Keyboard skip keys (virtual-key codes; 0 = none): `key_next` / `key_prev` in vi_radio.toml, End / Home by default.
+static KEY_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x23);
+static KEY_PREV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x24);
+
+/// A key name from vi_radio.toml as a virtual-key code: END, HOME, PAGEUP, PAGEDOWN, INSERT, DELETE, F1-F24, a letter
+/// or digit, a few symbols, or a hex code (0x23). Some(0) = off/none; None = not understood.
+pub fn key_code(name: &str) -> Option<u32> {
+    let n = name.trim().trim_matches(|c| c == '"' || c == '\'').to_ascii_uppercase();
+    let named = match n.as_str() {
+        "" | "OFF" | "NONE" => Some(0),
+        "END" => Some(0x23), "HOME" => Some(0x24), "PAGEUP" | "PGUP" => Some(0x21), "PAGEDOWN" | "PGDN" => Some(0x22),
+        "INSERT" | "INS" => Some(0x2d), "DELETE" | "DEL" => Some(0x2e), "PAUSE" => Some(0x13),
+        "LEFT" => Some(0x25), "UP" => Some(0x26), "RIGHT" => Some(0x27), "DOWN" => Some(0x28),
+        "[" => Some(0xdb), "]" => Some(0xdd), "," => Some(0xbc), "." => Some(0xbe), "-" => Some(0xbd), "=" => Some(0xbb),
+        _ => None,
+    };
+    if named.is_some() { return named; }
+    if let Some(h) = n.strip_prefix("0X") { return u32::from_str_radix(h, 16).ok().filter(|v| (1..=0xfe).contains(v)); }
+    if let Some(f) = n.strip_prefix('F') { if let Ok(k) = f.parse::<u32>() { if (1..=24).contains(&k) { return Some(0x6f + k); } } }
+    let mut c = n.chars();
+    match (c.next(), c.next()) { (Some(ch), None) if ch.is_ascii_alphanumeric() => Some(ch as u32), _ => None }
+}
+
+/// Set the keyboard keys (before start()).
+pub fn set_keys(next: u32, prev: u32) {
+    KEY_NEXT.store(next, Ordering::Relaxed);
+    KEY_PREV.store(prev, Ordering::Relaxed);
+}
 
 /// XINPUT_STATE
 #[repr(C)]
@@ -134,10 +162,24 @@ fn run() {
     let mut hid_last: Option<u16> = None; // None: the first reading is the baseline
     let mut hid_err = String::new();
     let mut next_scan = Instant::now();
+    let (kn, kp) = (KEY_NEXT.load(Ordering::Relaxed), KEY_PREV.load(Ordering::Relaxed));
+    if kn != 0 || kp != 0 { log(&format!("pad: keyboard: key 0x{kn:02x} = next song, 0x{kp:02x} = previous (key_next / key_prev)")); }
+    let mut keys_down = [false; 2];
     while !STOP.load(Ordering::SeqCst) {
         let scan = Instant::now() >= next_scan;
         if scan { next_scan = Instant::now() + SCAN; }
         let front = game_in_front();
+        // the keyboard: a key going down while the game is in front
+        for (i, (vk, skip)) in [(kn, Skip::Next), (kp, Skip::Previous)].into_iter().enumerate() {
+            if vk == 0 { continue; }
+            let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
+            if down && !keys_down[i] && front {
+                let mut p = presses();
+                p.retain(|(t, _)| t.elapsed() < FRESH);
+                p.push((Instant::now(), skip));
+            }
+            keys_down[i] = down;
+        }
         if let Some((_, get)) = xi {
             for i in 0..4 {
                 if !connected[i] && !scan { continue; }
@@ -186,6 +228,18 @@ fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_names() {
+        assert_eq!(key_code("END"), Some(0x23));
+        assert_eq!(key_code("\"home\""), Some(0x24));
+        assert_eq!(key_code("pagedown"), Some(0x22));
+        assert_eq!(key_code("F9"), Some(0x78));
+        assert_eq!(key_code("n"), Some(0x4e));
+        assert_eq!(key_code("0x2e"), Some(0x2e));
+        assert_eq!(key_code("off"), Some(0));
+        assert_eq!(key_code("banana"), None);
+    }
 
     #[test]
     fn x_and_b_skip_only_with_dpad_left_held() {
