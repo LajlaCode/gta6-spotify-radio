@@ -136,6 +136,9 @@ struct Link {
     toast_cover: crate::art::ToastCover, // the cover for the now-playing card (toast.rs)
     toast_key: String,              // the song the card last slid in for
     toast_on: bool,                 // the station was playing at the last tick (the card follows it)
+    toast_car: bool,                // the player's own car radio was on our station at the last tick
+    toast_enter: bool,              // the player got into a car with our station on: show the card at the next chance
+    toast_skip: Option<Instant>,    // a skip was sent: show the card for the song it lands on
     diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
 }
 
@@ -179,7 +182,8 @@ fn run() {
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud, local: None, local_until: None,
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
-                       toast_cover: crate::art::ToastCover::new(), toast_key: String::new(), toast_on: false };
+                       toast_cover: crate::art::ToastCover::new(), toast_key: String::new(), toast_on: false,
+                       toast_car: false, toast_enter: false, toast_skip: None };
     // the now-playing card on the right (toast.rs): `toast`, `toast_seconds`, `toast_position`, `toast_scale`
     crate::toast::start(crate::toast::Cfg {
         on: toml_bool(&toml, "toast").unwrap_or(true),
@@ -388,6 +392,9 @@ impl Link {
         // the player's car radio, driver or passenger (current_station alone is 0 for a passenger)
         let (cur, on) = if r != 0 { (unsafe { player_station(image, r) }, radio_on(r)) } else { (0, false) };
         let by_radio = clone != 0 && cur == clone && on;
+        // the card again when the player gets into a car (or turns its radio on) with our station playing
+        if by_radio && !self.toast_car { self.toast_enter = true; }
+        self.toast_car = by_radio;
         let plays = clone != 0 && game_plays_us(); // game_plays_us always runs once set up: it follows the hit count
         let other = on && cur != 0 && cur != clone; // the player's radio on another station
         let (now, prev) = (uptime_ms(), TICK_AT_MS.load(Ordering::Relaxed));
@@ -518,6 +525,7 @@ impl Link {
             if !crate::pad::fresh(at) { log(&format!("pad: {what} dropped (pressed too long ago)")); continue; }
             if !want_now() { log("pad: skip ignored (the game is not playing the Spotify station)"); continue; }
             sent = true;
+            self.toast_skip = Some(Instant::now());
             let op = match k {
                 crate::pad::Skip::Next => s.TrySkipNextAsync(),
                 crate::pad::Skip::Previous => s.TrySkipPreviousAsync(),
@@ -628,8 +636,13 @@ impl Link {
                 self.toast_cover.tick(&props, &key);
                 let toast_now = want && playing;
                 if toast_now {
-                    if key != self.toast_key || !self.toast_on {
+                    // a skip: the new song shows when it arrives; one that lands on the same song (back to its start)
+                    // shows after a moment
+                    let skip_same = self.toast_skip.is_some_and(|t| t.elapsed() > Duration::from_millis(1200));
+                    if key != self.toast_key || !self.toast_on || self.toast_enter || skip_same {
                         self.toast_key = key.clone();
+                        self.toast_enter = false;
+                        self.toast_skip = None;
                         crate::toast::show(&self.last_song.0, &self.last_song.1);
                     } else {
                         crate::toast::text(&self.last_song.0, &self.last_song.1);
@@ -647,8 +660,9 @@ impl Link {
                         if at > 0 && now_ft > at { p += (now_ft - at).min(len); }
                         crate::toast::time((p.clamp(0, len) / 10_000) as u64, (len / 10_000) as u64, playing);
                     }
-                } else if self.toast_on {
-                    crate::toast::hide();
+                } else {
+                    self.toast_skip = None;
+                    if self.toast_on { crate::toast::hide(); }
                 }
                 self.toast_on = toast_now;
             }
