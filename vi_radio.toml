@@ -1,0 +1,19 @@
+# vi_radio.toml: put next to vi_radio.asi. Every line is optional.
+
+# --- now-playing card (Spotify style, right side of the screen) ---
+toast = true                  # false turns the card off
+toast_seconds = 6             # how long it stays per song (1-60)
+toast_position = "top"        # top, middle or bottom (always on the right)
+toast_scale = 1.0             # 0.5-3.0, on top of scaling with your resolution
+toast_hints = true            # the hotkeys at the bottom of the card
+
+# --- skipping songs (only while the Spotify station plays) ---
+key_next = END               # keyboard: next song
+key_prev = HOME              # keyboard: previous song
+key_louder = "="             # station louder (2 dB a press, saved as volume_db)
+key_quieter = "-"            # station quieter
+# controller: hold d-pad left and press B / X (Circle / Square on PlayStation)
+
+# --- the station (see README) ---
+album_art = true              # the song's cover as the station icon on the radio wheel
+auto_update = off             # keep off: updates come from the original mod and would remove the card
