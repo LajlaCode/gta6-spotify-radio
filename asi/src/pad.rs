@@ -83,7 +83,7 @@ pub fn key_name(vk: u32) -> String {
 
 /// The keyboard keys' names, for the card's hints: next, previous, louder, quieter.
 pub fn key_names() -> [String; 4] {
-    [KEY_NEXT, KEY_PREV, KEY_UP, KEY_DOWN].map(|k| key_name(k.load(Ordering::Relaxed)))
+    [&KEY_NEXT, &KEY_PREV, &KEY_UP, &KEY_DOWN].map(|k| key_name(k.load(Ordering::Relaxed)))
 }
 
 /// Set the keyboard keys (before start()).
