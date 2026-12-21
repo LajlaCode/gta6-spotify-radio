@@ -37,7 +37,7 @@ pub struct Cfg {
     pub seconds: f32,
     pub place: Place,
     pub scale: f32,
-    pub hints: bool, // the key-hint strip under the first card of a game session (`toast_hints`)
+    pub hints: bool, // the hotkey row at the bottom of the card (`toast_hints`)
 }
 
 static CFG: OnceLock<Cfg> = OnceLock::new();
@@ -249,21 +249,21 @@ unsafe fn lay_out_hints(dc: HDC, f: &Fonts, l: &Layout) -> Hints {
     ];
     let px = |v: f32| (v * l.s).round() as i32;
     let mut h = Hints { chips: Vec::new(), keys: Vec::new(), labels: Vec::new() };
-    let mut x = l.strip.x0 + px(12.0);
+    let mut x = l.strip.x0;
     for (keys, label) in groups {
         let keys: Vec<&str> = keys.into_iter().filter(|s| !s.is_empty()).collect();
         if keys.is_empty() { continue; }
         for (i, key) in keys.iter().enumerate() {
             if i > 0 { x += px(4.0); }
             let w = (text_w(dc, f.key, key) + px(12.0)).max(px(20.0));
-            if x + w > l.strip.x1 - px(8.0) { return h; }
+            if x + w > l.strip.x1 { return h; }
             h.chips.push(l.chip(x, w));
             h.keys.push(key.to_string());
             x += w;
         }
         x += px(6.0);
         let lw = text_w(dc, f.label, label);
-        if x + lw > l.strip.x1 - px(8.0) { return h; }
+        if x + lw > l.strip.x1 { return h; }
         h.labels.push((paint::Rect { x0: x, y0: l.strip.y0, x1: x + lw + px(2.0), y1: l.strip.y1 }, label));
         x += lw + px(16.0);
     }
@@ -278,10 +278,6 @@ unsafe fn draw_centered(dc: HDC, font: HFONT, color: (u8, u8, u8), r: paint::Rec
     // DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
     DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, (0x1u32 | 0x4 | 0x20 | 0x800) as _);
 }
-
-/// How long the key hints stay (from the first card's slide-in), and their fade at the end.
-const HINTS_FOR: Duration = Duration::from_secs(7);
-const HINTS_FADE: f32 = 0.35;
 
 fn run() {
     let cfg = *CFG.get().expect("toast cfg");
@@ -309,8 +305,6 @@ fn run() {
         let mut cover_cache: Option<(usize, usize, Vec<[u8; 3]>, (u8, u8, u8))> = None; // (Arc ptr, side, px, tint)
         let t0 = Instant::now();
         let mut said_shown = false;
-        let mut hints_until: Option<Instant> = None;
-        let mut hints_used = !cfg.hints;
         while !STOP.load(Ordering::SeqCst) {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1 /*PM_REMOVE*/) != 0 {
@@ -343,10 +337,6 @@ fn run() {
             let now = Instant::now();
             if show != seen_show {
                 seen_show = show;
-                if matches!(phase, Phase::Hidden | Phase::Out(_)) && !hints_used {
-                    hints_used = true;
-                    hints_until = Some(now + HINTS_FOR);
-                }
                 phase = match phase {
                     Phase::Hidden | Phase::Out(_) => Phase::In(now),
                     Phase::In(t) => Phase::In(t),
@@ -382,7 +372,7 @@ fn run() {
             // size: the card scales with the game's height (380 x 92 at 1080p)
             let (aw, ah) = (area.right - area.left, area.bottom - area.top);
             let s = (ah as f32 / 1080.0 * cfg.scale).clamp(0.6, 3.0);
-            let l = Layout::new(s);
+            let l = Layout::new(s, cfg.hints);
             if fonts.as_ref().map_or(true, |f| (f.scale - l.s).abs() > 0.001) {
                 if let Some(f) = fonts.take() { f.free(); }
                 fonts = Some(Fonts::new(&l));
@@ -405,18 +395,10 @@ fn run() {
             }
             let (cpx, tint) = match &cover_cache { Some(c) if c.0 != 0 => (Some(&c.2[..]), c.3), _ => (None, paint::BASE) };
             let t = t0.elapsed().as_secs_f32();
-            // the key hints: the first card of the session, fading out at the end
-            let hints = match hints_until {
-                Some(u) => {
-                    let left = u.saturating_duration_since(Instant::now()).as_secs_f32();
-                    if left <= 0.0 { hints_until = None; }
-                    (left / HINTS_FADE).clamp(0.0, 1.0)
-                }
-                None => 0.0,
-            };
-            let hl = if hints > 0.0 { Some(lay_out_hints(sf.dc, f, &l)) } else { None };
+            // the hotkey row (laid out by the keys' text)
+            let hl = if l.hints { Some(lay_out_hints(sf.dc, f, &l)) } else { None };
             let chips: &[paint::Rect] = hl.as_ref().map_or(&[], |h| &h.chips[..]);
-            let look = Look { cover: cpx, tint, progress, bars: paint::bars(t, playing), hints, chips };
+            let look = Look { cover: cpx, tint, progress, bars: paint::bars(t, playing), chips };
             paint::paint(sf.pixels(), &l, &look);
             SetBkMode(sf.dc, 1 /*TRANSPARENT*/);
             if let Some(h) = &hl {
@@ -428,7 +410,7 @@ fn run() {
             draw_text(sf.dc, f.artist, paint::GREY, l.artist, &artist, false);
             draw_text(sf.dc, f.time, paint::GREY, l.time, &time_text, true);
             GdiFlush();
-            paint::finish(sf.pixels(), &l, hints);
+            paint::finish(sf.pixels(), &l);
             // place: right edge of the game, 28 px in (at 1080p); slides from beyond the edge
             let margin = (28.0 * s) as i32;
             let card_x = area.right - margin - l.w + l.m as i32;

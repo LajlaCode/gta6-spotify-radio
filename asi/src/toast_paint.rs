@@ -13,11 +13,10 @@ const R_CARD: f32 = 10.0;
 const R_COVER: f32 = 6.0;
 const TEXT_X: f32 = PAD + COVER + 14.0;
 const TIME_W: f32 = 74.0;
-/// The key-hint strip under the card (first card of a game session).
-const STRIP_GAP: f32 = 6.0;
-const STRIP_H: f32 = 30.0;
-const R_STRIP: f32 = 8.0;
-pub const STRIP_BG: (u8, u8, u8) = (0x12, 0x12, 0x12);
+/// The hotkey row at the bottom of the card (`toast_hints`), under a hairline: the card is this much taller with it.
+const HINTS_TOP: f32 = 91.0;
+const HINTS_BOTTOM: f32 = 119.0;
+const CARD_H_HINTS: f32 = 124.0;
 pub const CHIP_BG: (u8, u8, u8) = (0x33, 0x33, 0x33);
 
 /// Spotify's dark UI colours.
@@ -42,14 +41,17 @@ pub struct Layout {
     pub artist: Rect,
     pub track: Rect,
     pub time: Rect,
-    pub strip: Rect,                   // the key-hint strip under the card
+    pub strip: Rect,                   // the hotkey row inside the card (when `hints`)
+    pub hints: bool,
+    card_h: f32,
     // font heights in px
     pub f_header: i32, pub f_title: i32, pub f_artist: i32, pub f_time: i32, pub f_hint: i32,
 }
 
 impl Layout {
-    pub fn new(s: f32) -> Layout {
+    pub fn new(s: f32, hints: bool) -> Layout {
         let s = s.clamp(0.5, 4.0);
+        let card_h = if hints { CARD_H_HINTS } else { CARD_H };
         let m = (SHADOW * s).round();
         let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect {
             x0: (m + x0 * s).round() as i32, y0: (m + y0 * s).round() as i32,
@@ -58,7 +60,7 @@ impl Layout {
         let right = CARD_W - 16.0;
         Layout {
             s,
-            w: (CARD_W * s + 2.0 * m).round() as i32, h: ((CARD_H + STRIP_GAP + STRIP_H) * s + 2.0 * m).round() as i32, m,
+            w: (CARD_W * s + 2.0 * m).round() as i32, h: (card_h * s + 2.0 * m).round() as i32, m,
             cover: r(PAD, PAD, PAD + COVER, PAD + COVER),
             bars: r(TEXT_X, 16.0, TEXT_X + 11.0, 26.0),
             header: r(TEXT_X + 18.0, 13.0, right, 29.0),
@@ -66,14 +68,15 @@ impl Layout {
             artist: r(TEXT_X, 51.0, right, 68.0),
             track: r(TEXT_X, 76.0, right - TIME_W - 8.0, 80.0),
             time: r(right - TIME_W, 70.0, right, 86.0),
-            strip: r(0.0, CARD_H + STRIP_GAP, CARD_W, CARD_H + STRIP_GAP + STRIP_H),
+            strip: r(PAD, HINTS_TOP, CARD_W - 16.0, HINTS_BOTTOM),
+            hints,
+            card_h,
             f_header: (11.0 * s).round() as i32, f_title: (17.0 * s).round() as i32,
             f_artist: (14.0 * s).round() as i32, f_time: (11.5 * s).round() as i32, f_hint: (12.0 * s).round() as i32,
         }
     }
     pub fn cover_side(&self) -> usize { (self.cover.x1 - self.cover.x0).max(1) as usize }
-    fn card(&self) -> (f32, f32, f32, f32) { (self.m, self.m, self.w as f32 - self.m, self.m + (CARD_H * self.s).round()) }
-    fn strip_f(&self) -> (f32, f32, f32, f32) { (self.strip.x0 as f32, self.strip.y0 as f32, self.strip.x1 as f32, self.strip.y1 as f32) }
+    fn card(&self) -> (f32, f32, f32, f32) { (self.m, self.m, self.w as f32 - self.m, self.m + (self.card_h * self.s).round()) }
     /// One key chip's box in the strip, from x0 (px), `w` px wide.
     pub fn chip(&self, x0: i32, w: i32) -> Rect {
         let pad = (6.0 * self.s).round() as i32;
@@ -87,8 +90,7 @@ pub struct Look<'a> {
     pub tint: (u8, u8, u8),           // the cover's colour (dark enough for white text), BASE without a cover
     pub progress: Option<f32>,        // 0..1; None: the song's length is not known
     pub bars: [f32; 3],               // the equalizer's bar heights, 0..1
-    pub hints: f32,                   // the key-hint strip's opacity, 0 (none) ..1
-    pub chips: &'a [Rect],            // its key chips (toast.rs lays them out by the keys' text)
+    pub chips: &'a [Rect],            // the hotkey row's key chips (toast.rs lays them out by the keys' text)
 }
 
 /// Distance from (px, py) to a rounded box (negative inside).
@@ -169,15 +171,7 @@ pub fn paint(buf: &mut [u32], l: &Layout, look: &Look) {
     for y in 0..l.h {
         for x in 0..w {
             let i = (y * w + x) as usize;
-            if sd_round(x as f32 + 0.5, y as f32 + 0.5, x0, y0, x1, y1, r) > 0.5 {
-                buf[i] = 0xff00_0000;
-                if look.hints > 0.0 {
-                    let (sx0, sy0, sx1, sy1) = l.strip_f();
-                    let d = sd_round(x as f32 + 0.5, y as f32 + 0.5, sx0, sy0, sx1, sy1, R_STRIP * l.s);
-                    if d <= 0.5 { buf[i] = px(STRIP_BG); }
-                }
-                continue;
-            }
+            if sd_round(x as f32 + 0.5, y as f32 + 0.5, x0, y0, x1, y1, r) > 0.5 { buf[i] = 0xff00_0000; continue; }
             // Spotify's colour wash: the cover's colour on the left, fading into the dark base
             let t = ((x as f32 - x0) / (x1 - x0)).clamp(0.0, 1.0);
             let t = t * t * (3.0 - 2.0 * t);
@@ -230,8 +224,11 @@ pub fn paint(buf: &mut [u32], l: &Layout, look: &Look) {
         let top = b.y1 as f32 - (0.25 + 0.75 * v.clamp(0.0, 1.0)) * (b.y1 - b.y0) as f32;
         fill(buf, w, bx, top, bx + bw, b.y1 as f32, bw * 0.3, GREEN, 1.0);
     }
-    // the key-hint strip's chips
-    if look.hints > 0.0 {
+    // the hotkey row: a hairline above it, then its key chips
+    if l.hints {
+        let st = l.strip;
+        let ly = st.y0 as f32 - 4.0 * l.s;
+        fill(buf, w, st.x0 as f32, ly, st.x1 as f32, ly + l.s.max(1.0), 0.0, WHITE, 0.09);
         for c in look.chips {
             fill(buf, w, c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32, 4.0 * l.s, CHIP_BG, 1.0);
         }
@@ -247,27 +244,18 @@ pub fn paint(buf: &mut [u32], l: &Layout, look: &Look) {
 }
 
 /// Alpha for every pixel: the card's shape over its soft shadow, premultiplied. Call after the text is drawn.
-pub fn finish(buf: &mut [u32], l: &Layout, hints: f32) {
+pub fn finish(buf: &mut [u32], l: &Layout) {
     let w = l.w;
     let (x0, y0, x1, y1) = l.card();
-    let (sx0, sy0, sx1, sy1) = l.strip_f();
-    let rs = R_STRIP * l.s;
     let r = R_CARD * l.s;
     let off = 3.0 * l.s; // the shadow falls a little down
     for y in 0..l.h {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let card0 = cov(sd_round(fx, fy, x0, y0, x1, y1, r));
+            let card = cov(sd_round(fx, fy, x0, y0, x1, y1, r));
             let d = sd_round(fx, fy - off, x0, y0, x1, y1, r).max(0.0);
-            let mut sh = (1.0 - (d / l.m).min(1.0)).powi(2) * 0.45;
-            let mut card = card0;
-            if hints > 0.0 {
-                let st = cov(sd_round(fx, fy, sx0, sy0, sx1, sy1, rs)) * hints;
-                card = card0 + st * (1.0 - card0);
-                let ds = sd_round(fx, fy - off, sx0, sy0, sx1, sy1, rs).max(0.0);
-                sh = sh.max((1.0 - (ds / l.m).min(1.0)).powi(2) * 0.45 * hints);
-            }
+            let sh = (1.0 - (d / l.m).min(1.0)).powi(2) * 0.45;
             let a = card + sh * (1.0 - card);
             if a <= 0.0 { buf[i] = 0; continue; }
             let p = buf[i];
@@ -300,9 +288,11 @@ mod tests {
 
     #[test]
     fn layout_fits_the_window() {
-        for s in [0.5f32, 0.75, 1.0, 1.333, 2.0, 4.0] {
-            let l = Layout::new(s);
-            for r in [l.cover, l.bars, l.header, l.title, l.artist, l.track, l.time, l.strip] {
+        for (s, hints) in [0.5f32, 0.75, 1.0, 1.333, 2.0, 4.0].into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let l = Layout::new(s, hints);
+            let mut rects = vec![l.cover, l.bars, l.header, l.title, l.artist, l.track, l.time];
+            if hints { rects.push(l.strip); }
+            for r in rects {
                 assert!(r.x0 >= 0 && r.y0 >= 0 && r.x1 <= l.w && r.y1 <= l.h && r.x0 < r.x1 && r.y0 < r.y1, "{s} {r:?}");
             }
             assert_eq!(l.cover.x1 - l.cover.x0, l.cover.y1 - l.cover.y0);
@@ -311,21 +301,17 @@ mod tests {
 
     #[test]
     fn corners_and_shadow_are_transparent_and_middle_opaque() {
-        let l = Layout::new(1.0);
+        let l = Layout::new(1.0, true);
         let mut buf = vec![0u32; (l.w * l.h) as usize];
-        paint(&mut buf, &l, &Look { cover: None, tint: BASE, progress: Some(0.4), bars: [0.5; 3], hints: 0.0, chips: &[] });
-        finish(&mut buf, &l, 0.0);
+        let chips = [l.chip(l.strip.x0, 30)];
+        paint(&mut buf, &l, &Look { cover: None, tint: BASE, progress: Some(0.4), bars: [0.5; 3], chips: &chips });
+        finish(&mut buf, &l);
         assert_eq!(buf[0] >> 24, 0);
         let mid = ((l.cover.y0 + l.cover.y1) / 2 * l.w + l.w / 2) as usize;
         assert_eq!(buf[mid] >> 24, 255);
-        // no hints: the strip's place is clear
-        let strip_mid = ((l.strip.y0 + l.strip.y1) / 2 * l.w + l.w / 2) as usize;
-        assert!(buf[strip_mid] >> 24 < 40);
-        // with hints: it is there
-        let chips = [l.chip(l.strip.x0 + 10, 30)];
-        paint(&mut buf, &l, &Look { cover: None, tint: BASE, progress: None, bars: [0.5; 3], hints: 1.0, chips: &chips });
-        finish(&mut buf, &l, 1.0);
-        assert_eq!(buf[strip_mid] >> 24, 255);
+        // the hotkey row is inside the card: opaque
+        let row_mid = ((l.strip.y0 + l.strip.y1) / 2 * l.w + l.w / 2) as usize;
+        assert_eq!(buf[row_mid] >> 24, 255);
         // premultiplied: no channel above alpha
         for p in &buf { let a = p >> 24; assert!((p >> 16 & 0xff) <= a && (p >> 8 & 0xff) <= a && (p & 0xff) <= a); }
     }
