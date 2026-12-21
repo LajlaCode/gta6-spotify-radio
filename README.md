@@ -1,3 +1,9 @@
+![The now-playing card in the game](docs/screenshots/card.jpg)
+
+| Station volume keys | The Spotify station on the radio wheel |
+| --- | --- |
+| ![Station volume shown on the card](docs/screenshots/volume.jpg) | ![Spotify on the radio wheel with the album cover](docs/screenshots/radio-wheel.jpg) |
+
 > **This copy adds a Spotify-style now-playing card.** When the Spotify station starts or the song changes, a dark
 > card with the album cover, title, artists, a green equalizer and the song's progress slides in on the right side of
 > the screen (settings: `toast`, `toast_seconds`, `toast_position`, `toast_scale` in `vi_radio.toml`, see
