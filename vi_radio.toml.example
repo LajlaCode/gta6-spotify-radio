@@ -5,6 +5,7 @@ toast = true                  # false turns the card off
 toast_seconds = 6             # how long it stays per song (1-60)
 toast_position = "top"        # top, middle or bottom (always on the right)
 toast_scale = 1.0             # 0.5-3.0, on top of scaling with your resolution
+toast_hints = true            # the hotkeys under the first card each time you start the game
 
 # --- skipping songs (only while the Spotify station plays) ---
 key_next = END               # keyboard: next song

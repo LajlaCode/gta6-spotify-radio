@@ -67,6 +67,25 @@ pub fn set_volume_keys(up: u32, down: u32) {
 /// Volume steps pressed since the last call (+ louder, - quieter); link.rs acts on them only while the station plays.
 pub fn take_volume() -> i32 { VOL.swap(0, Ordering::SeqCst) }
 
+/// A virtual-key code as a short name for the screen ("End", "Home", "=", "F9"); "" for none.
+pub fn key_name(vk: u32) -> String {
+    match vk {
+        0 => String::new(),
+        0x23 => "End".into(), 0x24 => "Home".into(), 0x21 => "PgUp".into(), 0x22 => "PgDn".into(),
+        0x2d => "Ins".into(), 0x2e => "Del".into(), 0x13 => "Pause".into(),
+        0x25 => "\u{2190}".into(), 0x26 => "\u{2191}".into(), 0x27 => "\u{2192}".into(), 0x28 => "\u{2193}".into(),
+        0xdb => "[".into(), 0xdd => "]".into(), 0xbc => ",".into(), 0xbe => ".".into(), 0xbd => "-".into(), 0xbb => "=".into(),
+        0x70..=0x87 => format!("F{}", vk - 0x6f),
+        0x30..=0x39 | 0x41..=0x5a => char::from_u32(vk).map(|c| c.to_string()).unwrap_or_default(),
+        _ => format!("0x{vk:02X}"),
+    }
+}
+
+/// The keyboard keys' names, for the card's hints: next, previous, louder, quieter.
+pub fn key_names() -> [String; 4] {
+    [KEY_NEXT, KEY_PREV, KEY_UP, KEY_DOWN].map(|k| key_name(k.load(Ordering::Relaxed)))
+}
+
 /// Set the keyboard keys (before start()).
 pub fn set_keys(next: u32, prev: u32) {
     KEY_NEXT.store(next, Ordering::Relaxed);
@@ -251,7 +270,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn key_names() {
+    fn key_names_for_the_screen() {
+        assert_eq!(key_name(0x23), "End");
+        assert_eq!(key_name(0xbb), "=");
+        assert_eq!(key_name(0x78), "F9");
+        assert_eq!(key_name(0x4e), "N");
+        assert_eq!(key_name(0), "");
+    }
+
+    #[test]
+    fn key_codes() {
         assert_eq!(key_code("END"), Some(0x23));
         assert_eq!(key_code("\"home\""), Some(0x24));
         assert_eq!(key_code("pagedown"), Some(0x22));

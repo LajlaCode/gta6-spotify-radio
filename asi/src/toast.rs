@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
+    GetTextExtentPoint32W,
     SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, HBITMAP, HDC, HFONT, HGDIOBJ,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -36,6 +37,7 @@ pub struct Cfg {
     pub seconds: f32,
     pub place: Place,
     pub scale: f32,
+    pub hints: bool, // the key-hint strip under the first card of a game session (`toast_hints`)
 }
 
 static CFG: OnceLock<Cfg> = OnceLock::new();
@@ -179,16 +181,17 @@ unsafe fn target(game: HWND) -> (RECT, bool) {
     (r, front && r.right - r.left > 100 && r.bottom - r.top > 100)
 }
 
-struct Fonts { scale: f32, header: HFONT, title: HFONT, artist: HFONT, time: HFONT }
+struct Fonts { scale: f32, header: HFONT, title: HFONT, artist: HFONT, time: HFONT, key: HFONT, label: HFONT }
 impl Fonts {
     unsafe fn new(l: &Layout) -> Fonts {
         let face = wide("Segoe UI");
         let mk = |h: i32, weight: i32| CreateFontW(-h, 0, 0, 0, weight, 0, 0, 0, 1 /*DEFAULT_CHARSET*/, 0, 0,
                                                    4 /*ANTIALIASED_QUALITY*/, 0, face.as_ptr());
-        Fonts { scale: l.s, header: mk(l.f_header, 700), title: mk(l.f_title, 700), artist: mk(l.f_artist, 400), time: mk(l.f_time, 400) }
+        Fonts { scale: l.s, header: mk(l.f_header, 700), title: mk(l.f_title, 700), artist: mk(l.f_artist, 400), time: mk(l.f_time, 400),
+                key: mk(l.f_hint, 700), label: mk(l.f_hint, 400) }
     }
     unsafe fn free(&self) {
-        for f in [self.header, self.title, self.artist, self.time] { if !f.is_null() { DeleteObject(f as HGDIOBJ); } }
+        for f in [self.header, self.title, self.artist, self.time, self.key, self.label] { if !f.is_null() { DeleteObject(f as HGDIOBJ); } }
     }
 }
 
@@ -225,6 +228,61 @@ unsafe fn draw_text(dc: HDC, font: HFONT, color: (u8, u8, u8), r: paint::Rect, s
     DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, flags as _);
 }
 
+/// Text width in px with this font.
+unsafe fn text_w(dc: HDC, font: HFONT, s: &str) -> i32 {
+    SelectObject(dc, font as HGDIOBJ);
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let mut sz = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut sz);
+    sz.cx
+}
+
+/// The strip's content: key chips (their box and text) and labels (where, and the text).
+struct Hints { chips: Vec<paint::Rect>, keys: Vec<String>, labels: Vec<(paint::Rect, &'static str)> }
+
+unsafe fn lay_out_hints(dc: HDC, f: &Fonts, l: &Layout) -> Hints {
+    let k = crate::pad::key_names(); // next, previous, louder, quieter
+    let groups: [(Vec<&str>, &'static str); 3] = [
+        (vec![k[0].as_str()], "Next"),
+        (vec![k[1].as_str()], "Previous"),
+        (vec![k[3].as_str(), k[2].as_str()], "Volume"),
+    ];
+    let px = |v: f32| (v * l.s).round() as i32;
+    let mut h = Hints { chips: Vec::new(), keys: Vec::new(), labels: Vec::new() };
+    let mut x = l.strip.x0 + px(12.0);
+    for (keys, label) in groups {
+        let keys: Vec<&str> = keys.into_iter().filter(|s| !s.is_empty()).collect();
+        if keys.is_empty() { continue; }
+        for (i, key) in keys.iter().enumerate() {
+            if i > 0 { x += px(4.0); }
+            let w = (text_w(dc, f.key, key) + px(12.0)).max(px(20.0));
+            if x + w > l.strip.x1 - px(8.0) { return h; }
+            h.chips.push(l.chip(x, w));
+            h.keys.push(key.to_string());
+            x += w;
+        }
+        x += px(6.0);
+        let lw = text_w(dc, f.label, label);
+        if x + lw > l.strip.x1 - px(8.0) { return h; }
+        h.labels.push((paint::Rect { x0: x, y0: l.strip.y0, x1: x + lw + px(2.0), y1: l.strip.y1 }, label));
+        x += lw + px(16.0);
+    }
+    h
+}
+
+unsafe fn draw_centered(dc: HDC, font: HFONT, color: (u8, u8, u8), r: paint::Rect, s: &str) {
+    SelectObject(dc, font as HGDIOBJ);
+    SetTextColor(dc, color.0 as u32 | (color.1 as u32) << 8 | (color.2 as u32) << 16);
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let mut rc = RECT { left: r.x0, top: r.y0, right: r.x1, bottom: r.y1 };
+    // DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+    DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, (0x1u32 | 0x4 | 0x20 | 0x800) as _);
+}
+
+/// How long the key hints stay (from the first card's slide-in), and their fade at the end.
+const HINTS_FOR: Duration = Duration::from_secs(7);
+const HINTS_FADE: f32 = 0.35;
+
 fn run() {
     let cfg = *CFG.get().expect("toast cfg");
     unsafe {
@@ -251,6 +309,8 @@ fn run() {
         let mut cover_cache: Option<(usize, usize, Vec<[u8; 3]>, (u8, u8, u8))> = None; // (Arc ptr, side, px, tint)
         let t0 = Instant::now();
         let mut said_shown = false;
+        let mut hints_until: Option<Instant> = None;
+        let mut hints_used = !cfg.hints;
         while !STOP.load(Ordering::SeqCst) {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1 /*PM_REMOVE*/) != 0 {
@@ -283,6 +343,10 @@ fn run() {
             let now = Instant::now();
             if show != seen_show {
                 seen_show = show;
+                if matches!(phase, Phase::Hidden | Phase::Out(_)) && !hints_used {
+                    hints_used = true;
+                    hints_until = Some(now + HINTS_FOR);
+                }
                 phase = match phase {
                     Phase::Hidden | Phase::Out(_) => Phase::In(now),
                     Phase::In(t) => Phase::In(t),
@@ -341,15 +405,30 @@ fn run() {
             }
             let (cpx, tint) = match &cover_cache { Some(c) if c.0 != 0 => (Some(&c.2[..]), c.3), _ => (None, paint::BASE) };
             let t = t0.elapsed().as_secs_f32();
-            let look = Look { cover: cpx, tint, progress, bars: paint::bars(t, playing) };
+            // the key hints: the first card of the session, fading out at the end
+            let hints = match hints_until {
+                Some(u) => {
+                    let left = u.saturating_duration_since(Instant::now()).as_secs_f32();
+                    if left <= 0.0 { hints_until = None; }
+                    (left / HINTS_FADE).clamp(0.0, 1.0)
+                }
+                None => 0.0,
+            };
+            let hl = if hints > 0.0 { Some(lay_out_hints(sf.dc, f, &l)) } else { None };
+            let chips: &[paint::Rect] = hl.as_ref().map_or(&[], |h| &h.chips[..]);
+            let look = Look { cover: cpx, tint, progress, bars: paint::bars(t, playing), hints, chips };
             paint::paint(sf.pixels(), &l, &look);
             SetBkMode(sf.dc, 1 /*TRANSPARENT*/);
+            if let Some(h) = &hl {
+                for (c, k) in h.chips.iter().zip(&h.keys) { draw_centered(sf.dc, f.key, paint::WHITE, *c, k); }
+                for (r, label) in &h.labels { draw_text(sf.dc, f.label, paint::GREY, *r, label, false); }
+            }
             draw_text(sf.dc, f.header, paint::GREEN, l.header, &header, false);
             draw_text(sf.dc, f.title, paint::WHITE, l.title, if title.is_empty() { "Spotify" } else { &title }, false);
             draw_text(sf.dc, f.artist, paint::GREY, l.artist, &artist, false);
             draw_text(sf.dc, f.time, paint::GREY, l.time, &time_text, true);
             GdiFlush();
-            paint::finish(sf.pixels(), &l);
+            paint::finish(sf.pixels(), &l, hints);
             // place: right edge of the game, 28 px in (at 1080p); slides from beyond the edge
             let margin = (28.0 * s) as i32;
             let card_x = area.right - margin - l.w + l.m as i32;

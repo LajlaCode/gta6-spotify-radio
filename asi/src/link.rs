@@ -195,6 +195,7 @@ fn run() {
             _ => crate::toast::Place::Top,
         },
         scale: toml_num(&toml, "toast_scale").filter(|v| (0.5..=3.0).contains(v)).unwrap_or(1.0) as f32,
+        hints: toml_bool(&toml, "toast_hints").unwrap_or(true),
     });
     if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
