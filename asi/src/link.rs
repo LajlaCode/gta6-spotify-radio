@@ -140,6 +140,8 @@ struct Link {
     toast_enter: bool,              // the player got into a car with our station on: show the card at the next chance
     toast_skip: Option<Instant>,    // a skip was sent: show the card for the song it lands on
     volume_db: f32,                 // the station's volume (volume_db), changed with key_louder / key_quieter
+    user_paused: bool,              // the player paused Spotify while the station played: not started again for it
+    skip_at: Option<Instant>,       // the last skip sent (Spotify can report paused for a moment after one)
     diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
 }
 
@@ -184,7 +186,8 @@ fn run() {
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud, local: None, local_until: None,
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
                        toast_cover: crate::art::ToastCover::new(), toast_key: String::new(), toast_on: false,
-                       toast_car: false, toast_enter: false, toast_skip: None, volume_db: volume_db(&toml).unwrap_or(0.0) };
+                       toast_car: false, toast_enter: false, toast_skip: None, volume_db: volume_db(&toml).unwrap_or(0.0),
+                       user_paused: false, skip_at: None };
     // the now-playing card on the right (toast.rs): `toast`, `toast_seconds`, `toast_position`, `toast_scale`
     crate::toast::start(crate::toast::Cfg {
         on: toml_bool(&toml, "toast").unwrap_or(true),
@@ -544,6 +547,8 @@ impl Link {
             if !want_now() { log("pad: skip ignored (the game is not playing the Spotify station)"); continue; }
             sent = true;
             self.toast_skip = Some(Instant::now());
+            self.skip_at = Some(Instant::now());
+            self.user_paused = false; // a skip means: play
             let op = match k {
                 crate::pad::Skip::Next => s.TrySkipNextAsync(),
                 crate::pad::Skip::Previous => s.TrySkipPreviousAsync(),
@@ -573,13 +578,22 @@ impl Link {
         let artist = props.Artist()?.to_string();
         let album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
         let track_no = props.TrackNumber().unwrap_or(-1);
+        let playing_before = self.last_playing;
         self.last_playing = playing;
+        // the player paused Spotify (its app, a media key) while our station played: leave it paused, until they
+        // press play, skip, or tune away and back. Not right after a skip (Spotify can say paused for a moment then)
+        let after_skip = self.skip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+        if want && !playing && playing_before && self.ours_playing && !self.user_paused && !after_skip && !crate::close::closing() {
+            self.user_paused = true;
+            log("link: Spotify paused by the player: left paused (play, a skip, or tuning away and back starts it again)");
+        }
+        if playing || !want { self.user_paused = false; }
         crate::dance::MUSIC.store(playing, Ordering::Relaxed); // Lucia and Jason only dance while there is music
         // the station takes Spotify: was it already playing? (pause_on_start = false hands it back so)
         if want && !self.ours_playing { self.was_playing = playing; }
         if want && playing { self.ours_playing = true; }
         // closing() again: the media calls above can take a while, and a close meanwhile has put the volume back
-        if want && !playing && !crate::close::closing() {
+        if want && !playing && !crate::close::closing() && !self.user_paused {
             s.TryPlayAsync()?.join()?; self.ours_playing = true;
         } else if !want && playing && self.ours_playing && !grace {
             if self.was_playing && !self.pause_on_start {
