@@ -9,6 +9,8 @@ toast_scale = 1.0             # 0.5-3.0, on top of scaling with your resolution
 # --- skipping songs (only while the Spotify station plays) ---
 key_next = END               # keyboard: next song
 key_prev = HOME              # keyboard: previous song
+key_louder = "="             # station louder (2 dB a press, saved as volume_db)
+key_quieter = "-"            # station quieter
 # controller: hold d-pad left and press B / X (Circle / Square on PlayStation)
 
 # --- the station (see README) ---

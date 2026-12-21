@@ -139,6 +139,7 @@ struct Link {
     toast_car: bool,                // the player's own car radio was on our station at the last tick
     toast_enter: bool,              // the player got into a car with our station on: show the card at the next chance
     toast_skip: Option<Instant>,    // a skip was sent: show the card for the song it lands on
+    volume_db: f32,                 // the station's volume (volume_db), changed with key_louder / key_quieter
     diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
 }
 
@@ -183,7 +184,7 @@ fn run() {
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud, local: None, local_until: None,
                        art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(),
                        toast_cover: crate::art::ToastCover::new(), toast_key: String::new(), toast_on: false,
-                       toast_car: false, toast_enter: false, toast_skip: None };
+                       toast_car: false, toast_enter: false, toast_skip: None, volume_db: volume_db(&toml).unwrap_or(0.0) };
     // the now-playing card on the right (toast.rs): `toast`, `toast_seconds`, `toast_position`, `toast_scale`
     crate::toast::start(crate::toast::Cfg {
         on: toml_bool(&toml, "toast").unwrap_or(true),
@@ -205,6 +206,7 @@ fn run() {
         Some(v) => crate::pad::key_code(&v).unwrap_or_else(|| { log(&format!("link: {k} = {v} not understood; using the default")); def }),
     };
     crate::pad::set_keys(key("key_next", 0x23), key("key_prev", 0x24));
+    crate::pad::set_volume_keys(key("key_louder", 0xbb), key("key_quieter", 0xbd));
     if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
     let world = toml_bool(&toml, "world_radios").unwrap_or(false);
     WORLD_RADIOS.store(world, Ordering::Relaxed);
@@ -395,6 +397,21 @@ impl Link {
         // the card again when the player gets into a car (or turns its radio on) with our station playing
         if by_radio && !self.toast_car { self.toast_enter = true; }
         self.toast_car = by_radio;
+        // station volume keys (pad.rs): 2 dB a press, only while the station plays; kept in vi_radio.toml
+        let steps = crate::pad::take_volume();
+        if steps != 0 {
+            if want_now() {
+                let db = (self.volume_db + 2.0 * steps as f32).clamp(VOLUME_DB.0 as f32, VOLUME_DB.1 as f32);
+                self.volume_db = db;
+                crate::inject::set_volume_db(db);
+                save_volume_db(db);
+                log(&format!("link: station volume {db:+.0} dB (key_louder / key_quieter)"));
+                let level = (db - VOLUME_DB.0 as f32) / (VOLUME_DB.1 - VOLUME_DB.0) as f32;
+                crate::toast::note(&format!("STATION VOLUME {db:+.0} dB"), level);
+            } else {
+                log("pad: volume key ignored (the game is not playing the Spotify station)");
+            }
+        }
         let plays = clone != 0 && game_plays_us(); // game_plays_us always runs once set up: it follows the hit count
         let other = on && cur != 0 && cur != clone; // the player's radio on another station
         let (now, prev) = (uptime_ms(), TICK_AT_MS.load(Ordering::Relaxed));
@@ -799,6 +816,23 @@ fn toml_bool(toml: &str, key: &str) -> Option<bool> {
 fn volume_db(toml: &str) -> Option<f32> {
     toml_num(toml, "volume_db").map(|v| v.clamp(VOLUME_DB.0, VOLUME_DB.1) as f32).filter(|v| *v != 0.0)
 }
+/// Write `volume_db = <db>` into vi_radio.toml (replacing its line, or added at the end), the rest kept as it is.
+fn save_volume_db(db: f32) {
+    let path = crate::our_dir().join("vi_radio.toml");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let line = format!("volume_db = {db:.0}");
+    let mut found = false;
+    let mut out: Vec<String> = old.lines().map(|l| {
+        let t = l.trim_start();
+        if !found && t.starts_with("volume_db") && t["volume_db".len()..].trim_start().starts_with('=') { found = true; line.clone() }
+        else { l.to_string() }
+    }).collect();
+    if !found { out.push(line); }
+    let mut text = out.join("\n");
+    text.push('\n');
+    if let Err(e) = std::fs::write(&path, text) { log(&format!("link: volume_db not saved to vi_radio.toml: {e}")); }
+}
+
 /// volume_db's range. The game's stations reach its output at about -23 LUFS (measured 2026-12-10), and loud songs
 /// peak up to about 13 dB above their loudness: from about +10 dB the loudest would reach full scale there.
 const VOLUME_DB: (f64, f64) = (-20.0, 10.0);

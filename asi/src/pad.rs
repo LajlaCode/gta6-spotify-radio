@@ -54,6 +54,19 @@ pub fn key_code(name: &str) -> Option<u32> {
     match (c.next(), c.next()) { (Some(ch), None) if ch.is_ascii_alphanumeric() => Some(ch as u32), _ => None }
 }
 
+/// Station volume keys (`key_louder` / `key_quieter`; = and - by default) and the steps pressed, not yet taken.
+static KEY_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xbb);
+static KEY_DOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xbd);
+static VOL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub fn set_volume_keys(up: u32, down: u32) {
+    KEY_UP.store(up, Ordering::Relaxed);
+    KEY_DOWN.store(down, Ordering::Relaxed);
+}
+
+/// Volume steps pressed since the last call (+ louder, - quieter); link.rs acts on them only while the station plays.
+pub fn take_volume() -> i32 { VOL.swap(0, Ordering::SeqCst) }
+
 /// Set the keyboard keys (before start()).
 pub fn set_keys(next: u32, prev: u32) {
     KEY_NEXT.store(next, Ordering::Relaxed);
@@ -77,7 +90,7 @@ pub fn take() -> Vec<(Instant, Skip)> {
 pub fn fresh(t: Instant) -> bool { t.elapsed() < FRESH }
 
 /// A press is waiting (link.rs then ticks at once).
-pub fn pending() -> bool { presses().iter().any(|(t, _)| fresh(*t)) }
+pub fn pending() -> bool { VOL.load(Ordering::Relaxed) != 0 || presses().iter().any(|(t, _)| fresh(*t)) }
 
 pub fn start() {
     let mut t = match THREAD.lock() { Ok(t) => t, Err(_) => return };
@@ -163,20 +176,28 @@ fn run() {
     let mut hid_err = String::new();
     let mut next_scan = Instant::now();
     let (kn, kp) = (KEY_NEXT.load(Ordering::Relaxed), KEY_PREV.load(Ordering::Relaxed));
+    let (ku, kd) = (KEY_UP.load(Ordering::Relaxed), KEY_DOWN.load(Ordering::Relaxed));
     if kn != 0 || kp != 0 { log(&format!("pad: keyboard: key 0x{kn:02x} = next song, 0x{kp:02x} = previous (key_next / key_prev)")); }
-    let mut keys_down = [false; 2];
+    if ku != 0 || kd != 0 { log(&format!("pad: keyboard: key 0x{ku:02x} = station louder, 0x{kd:02x} = quieter (key_louder / key_quieter)")); }
+    let mut keys_down = [false; 4];
     while !STOP.load(Ordering::SeqCst) {
         let scan = Instant::now() >= next_scan;
         if scan { next_scan = Instant::now() + SCAN; }
         let front = game_in_front();
         // the keyboard: a key going down while the game is in front
-        for (i, (vk, skip)) in [(kn, Skip::Next), (kp, Skip::Previous)].into_iter().enumerate() {
+        let keys = [(kn, Some(Skip::Next), 0), (kp, Some(Skip::Previous), 0), (ku, None, 1), (kd, None, -1)];
+        for (i, (vk, skip, vol)) in keys.into_iter().enumerate() {
             if vk == 0 { continue; }
             let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
             if down && !keys_down[i] && front {
-                let mut p = presses();
-                p.retain(|(t, _)| t.elapsed() < FRESH);
-                p.push((Instant::now(), skip));
+                match skip {
+                    Some(skip) => {
+                        let mut p = presses();
+                        p.retain(|(t, _)| t.elapsed() < FRESH);
+                        p.push((Instant::now(), skip));
+                    }
+                    None => { VOL.fetch_add(vol, Ordering::SeqCst); }
+                }
             }
             keys_down[i] = down;
         }

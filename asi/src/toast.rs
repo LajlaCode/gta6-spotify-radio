@@ -49,13 +49,16 @@ struct Now {
     len_ms: u64,
     playing: bool,
     time_at: Option<Instant>,
+    note: String,           // a short message in place of the header (station volume), with a level for the bar
+    note_level: f32,
+    note_at: Option<Instant>,
     show: u64, // +1: slide in (or stay and start the wait again)
     hide: u64, // +1: slide out
 }
 
 static NOW: Mutex<Now> = Mutex::new(Now {
     title: String::new(), artist: String::new(), cover: None, pos_ms: 0, len_ms: 0, playing: false, time_at: None,
-    show: 0, hide: 0,
+    note: String::new(), note_level: 0.0, note_at: None, show: 0, hide: 0,
 });
 static STOP: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -116,12 +119,19 @@ pub fn time(pos_ms: u64, len_ms: u64, playing: bool) {
     if !enabled() { return; }
     with(|n| { n.pos_ms = pos_ms; n.len_ms = len_ms; n.playing = playing; n.time_at = Some(Instant::now()); });
 }
+/// A short message on the card for a few seconds (the header, and `level` 0..1 on the bar): shows the card.
+pub fn note(text: &str, level: f32) {
+    if !enabled() { return; }
+    with(|n| { n.note = text.to_string(); n.note_level = level; n.note_at = Some(Instant::now()); n.show += 1; });
+}
 pub fn hide() {
     if !enabled() { return; }
     with(|n| n.hide += 1);
 }
 
 const SLIDE_IN: f32 = 0.32;
+/// How long a note (station volume) replaces the header.
+const NOTE_FOR: Duration = Duration::from_millis(2500);
 const SLIDE_OUT: f32 = 0.26;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -254,7 +264,7 @@ fn run() {
                 next_find = Instant::now() + Duration::from_secs(if game.is_null() { 1 } else { 5 });
             }
             // what the link thread asked for
-            let (title, artist, cover, progress, time_text, playing, show, hidecount) = match NOW.lock() {
+            let (title, artist, cover, progress, time_text, playing, show, hidecount, header) = match NOW.lock() {
                 Ok(n) => {
                     let pos = match n.time_at {
                         Some(at) if n.playing => n.pos_ms + at.elapsed().as_millis() as u64,
@@ -263,7 +273,10 @@ fn run() {
                     let (p, tt) = if n.len_ms > 0 {
                         (Some(pos as f32 / n.len_ms as f32), format!("{} / {}", paint::clock(pos), paint::clock(n.len_ms)))
                     } else { (None, String::new()) };
-                    (n.title.clone(), n.artist.clone(), n.cover.clone(), p, tt, n.playing || n.time_at.is_none(), n.show, n.hide)
+                    let note = n.note_at.is_some_and(|t| t.elapsed() < NOTE_FOR);
+                    let (p, tt) = if note { (Some(n.note_level), String::new()) } else { (p, tt) };
+                    let header = if note { n.note.clone() } else { "NOW PLAYING ON SPOTIFY".to_string() };
+                    (n.title.clone(), n.artist.clone(), n.cover.clone(), p, tt, n.playing || n.time_at.is_none(), n.show, n.hide, header)
                 }
                 Err(_) => break,
             };
@@ -331,7 +344,7 @@ fn run() {
             let look = Look { cover: cpx, tint, progress, bars: paint::bars(t, playing) };
             paint::paint(sf.pixels(), &l, &look);
             SetBkMode(sf.dc, 1 /*TRANSPARENT*/);
-            draw_text(sf.dc, f.header, paint::GREEN, l.header, "NOW PLAYING ON SPOTIFY", false);
+            draw_text(sf.dc, f.header, paint::GREEN, l.header, &header, false);
             draw_text(sf.dc, f.title, paint::WHITE, l.title, if title.is_empty() { "Spotify" } else { &title }, false);
             draw_text(sf.dc, f.artist, paint::GREY, l.artist, &artist, false);
             draw_text(sf.dc, f.time, paint::GREY, l.time, &time_text, true);
