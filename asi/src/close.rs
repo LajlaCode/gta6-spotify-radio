@@ -37,7 +37,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingl
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumWindows, GetAncestor, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOTOWNER, GWL_EXSTYLE, HHOOK, MSG, SC_CLOSE,
-    WH_CALLWNDPROC, WH_GETMESSAGE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_SYSCOMMAND, WS_EX_TOOLWINDOW,
+    WH_CALLWNDPROC, WH_GETMESSAGE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_QUERYENDSESSION, WM_SYSCOMMAND, WS_EX_TOOLWINDOW,
 };
 
 /// After a close was seen, Spotify is left alone this long (the runtime ends the process about 1 s after it).
@@ -82,6 +82,9 @@ fn ends_window(message: u32, wparam: usize) -> bool {
         WM_CLOSE | WM_DESTROY => true,
         WM_SYSCOMMAND => wparam & 0xfff0 == SC_CLOSE as usize,
         WM_ENDSESSION => wparam != 0,
+        // Windows asks every program before a shutdown, restart or sign-out, and only then ends them: Spotify is
+        // still there now (by WM_ENDSESSION it may be gone, and its low volume would stay for its next start)
+        WM_QUERYENDSESSION => true,
         _ => false,
     }
 }
@@ -286,6 +289,7 @@ mod tests {
     #[test]
     fn a_close_in_every_form_the_runtime_takes() {
         assert!(ends_window(WM_CLOSE, 0));
+        assert!(ends_window(WM_QUERYENDSESSION, 0));
         assert!(ends_window(WM_SYSCOMMAND, SC_CLOSE as usize));
         assert!(ends_window(WM_SYSCOMMAND, SC_CLOSE as usize | 2)); // the low four bits are the system's own
         assert!(ends_window(WM_DESTROY, 0));
@@ -293,7 +297,6 @@ mod tests {
         assert!(!ends_window(WM_ENDSESSION, 0)); // the session does not end after all
         assert!(!ends_window(WM_SYSCOMMAND, 0xf020)); // minimize
         assert!(!ends_window(WM_SYSCOMMAND, 0xf100)); // the window menu (Alt)
-        assert!(!ends_window(0x0011, 0)); // WM_QUERYENDSESSION: only a question
         assert!(!ends_window(0x0082, 0)); // WM_NCDESTROY follows WM_DESTROY
         assert!(!ends_window(0, 0));
     }
